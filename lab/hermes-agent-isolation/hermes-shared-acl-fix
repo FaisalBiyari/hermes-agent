@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="/hermes/shared"
+TARGET="${1:-$ROOT}"
+
+case "$TARGET" in
+    "$ROOT"|"$ROOT"/*) ;;
+    *) exit 1 ;;
+esac
+
+[[ -e "$TARGET" && ! -L "$TARGET" ]] || exit 0
+
+REAL=$(realpath -e -- "$TARGET") || exit 0
+
+case "$REAL" in
+    "$ROOT"|"$ROOT"/*) ;;
+    *) exit 0 ;;
+esac
+
+[[ "$(stat -c %d -- "$REAL")" == \
+   "$(stat -c %d -- "$ROOT")" ]] || exit 0
+
+if [[ -d "$REAL" ]]; then
+
+    find -P "$REAL" -xdev -type d \
+        -exec setfacl -m \
+        'g:hermes:rwx,m::rwx,o::---' -- {} +
+
+    find -P "$REAL" -xdev -type d \
+        -exec setfacl -m \
+        'd:g:hermes:rwx,d:m::rwx,d:o::---' -- {} +
+
+    find -P "$REAL" -xdev -type d \
+        -exec chmod g+s -- {} +
+
+    find -P "$REAL" -xdev -type f \
+        -exec setfacl -m \
+        'g:hermes:rwX,m::rwX,o::---' -- {} +
+
+elif [[ -f "$REAL" ]]; then
+
+    setfacl -m \
+        'g:hermes:rwX,m::rwX,o::---' -- "$REAL"
+
+fi

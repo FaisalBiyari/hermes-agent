@@ -1,0 +1,19 @@
+[Unit]
+Description=Hermes Shared Directory ACL Watcher
+After=local-fs.target
+RequiresMountsFor=/hermes/shared
+ConditionPathIsDirectory=/hermes/shared
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/hermes-shared-acl-watch
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ReadWritePaths=/hermes/shared
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

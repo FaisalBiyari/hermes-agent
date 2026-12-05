@@ -1,0 +1,34 @@
+[Unit]
+Description=Hermes Agent Gateway - Ziyad (Isolated)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/hermes/ziyad/CUTOVER-READY
+
+[Service]
+Type=simple
+User=ziyad
+Group=ziyad
+
+WorkingDirectory=/hermes/ziyad/workspace
+
+Environment=HOME=/hermes/ziyad/home
+Environment=HERMES_HOME=/hermes/ziyad/home
+Environment=HERMES_SUPERVISED_CHILD=1
+Environment=XDG_CACHE_HOME=/hermes/ziyad/home/.cache
+Environment=XDG_DATA_HOME=/hermes/ziyad/home/.local/share
+Environment=XDG_CONFIG_HOME=/hermes/ziyad/home/.config
+Environment=PATH=/hermes/ziyad/home/tools/bin:/hermes/ziyad/home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ExecStart=/opt/hermes-agent-instances/ziyad/.hermes/bin/hermes gateway run
+
+Restart=always
+RestartSec=5
+TimeoutStopSec=600
+
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic Hermes Shared ACL Reconciliation
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=hermes-shared-acl-reconcile.service
+
+[Install]
+WantedBy=timers.target

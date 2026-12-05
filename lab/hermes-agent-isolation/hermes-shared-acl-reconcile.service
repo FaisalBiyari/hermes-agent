@@ -1,0 +1,13 @@
+[Unit]
+Description=Hermes Shared Directory ACL Reconciliation
+RequiresMountsFor=/hermes/shared
+ConditionPathIsDirectory=/hermes/shared
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hermes-shared-acl-fix
+ProtectSystem=strict
+ReadWritePaths=/hermes/shared
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
