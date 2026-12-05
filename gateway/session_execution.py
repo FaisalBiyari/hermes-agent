@@ -107,18 +107,18 @@ class GatewaySessionAgentMixin:
             # cached[3] = the session_id the snapshot was taken for.
             cached_mc = cached[2] if len(cached) > 2 else None
             cached_sid = cached[3] if len(cached) > 3 else None
-            # Same session_key, other conversation: the counts track DIFFERENT DB rows, so the
-            # comparison is meaningless — REUSE rather than bust the prompt cache on every switch.
-            sid_mismatch = cached_sid is not None and ctx.session_id is not None and cached_sid != ctx.session_id
-            # Re-validate the outside-lock dead-session peek against the tuple read under THIS lock:
-            # a stale "dead" verdict must never be applied to a different (possibly live) agent.
-            if sid_mismatch and dead and cached_sid == peek_sid:
-                logger.info(
-                    "Agent cache invalidated for session %s: "
-                    "cached agent's session_id %s is ended in "
-                    "state.db (stale self-heal artifact, "
-                    "#54878 x #54947) — discarding instead of "
-                    "reusing across the routing recovery", ctx.session_key, cached_sid,
+            # Managed conversations must never share cached agents.
+            # Validate both snapshot identity and live agent identity.
+            sid_mismatch = (
+                not ctx.session_id
+                or not cached_sid
+                or cached_sid != ctx.session_id
+                or getattr(cached[0], "session_id", None) != ctx.session_id
+            )
+            if sid_mismatch:
+                logger.warning(
+                    "Rejecting cached agent with mismatched conversation "
+                    "identity for route %s", ctx.session_key,
                 )
             elif not sid_mismatch and cached_mc is not None and msg_count is not None and msg_count != cached_mc:
                 logger.info(

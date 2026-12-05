@@ -1037,6 +1037,10 @@ class LocalEnvironment(BaseEnvironment):
         ``tempfile.gettempdir()``; backend env before process env so terminal.env
         overrides work. Windows: ``%TEMP%`` often has spaces that break unquoted bash,
         so always the HERMES_HOME cache dir with forward slashes (bash- and Python-valid)."""
+        if os.environ.get("HERMES_WORKSPACE_ROOT"):
+            from tools.hermes_landlock_guard import managed_workspace_for_cwd
+            workspace = managed_workspace_for_cwd(self.cwd)
+            return str(workspace / "tmp")
         if _IS_WINDOWS:
             for key in ("TERMINAL_TEMP_DIR", "TMPDIR"):
                 candidate = self.env.get(key) or os.environ.get(key)
@@ -1104,7 +1108,11 @@ class LocalEnvironment(BaseEnvironment):
         if login:
             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
         args = [bash, *(["-l"] if login else []), "-c", cmd_string]
-        self._recover_cwd()
+        if os.environ.get("HERMES_WORKSPACE_ROOT"):
+            from tools.hermes_landlock_guard import guarded_argv
+            args = guarded_argv(self.cwd, args)
+        else:
+            self._recover_cwd()
         proc = subprocess.Popen(
             args, text=True, env=_make_run_env(self.env), encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1156,6 +1164,34 @@ class LocalEnvironment(BaseEnvironment):
         super()._extract_cwd_from_output(result)
         if self.cwd != prev_cwd:
             normalized = _msys_to_windows_path(self.cwd)
+
+            if os.environ.get("HERMES_WORKSPACE_ROOT"):
+                from tools.hermes_landlock_guard import current_bound_workspace
+
+                workspace = current_bound_workspace()
+
+                if workspace is None:
+                    self.cwd = prev_cwd
+                    result.pop("cwd_observed", None)
+                    result.pop("cwd", None)
+                    raise PermissionError(
+                        "Managed terminal CWD observation requires a bound workspace"
+                    )
+
+                root = os.path.realpath(str(workspace))
+                observed = os.path.realpath(normalized) if normalized else ""
+
+                if (observed != root
+                        and not observed.startswith(root + os.sep)):
+                    logger.warning(
+                        "Ignoring shell-reported CWD outside managed workspace: "
+                        "observed=%r workspace=%r",
+                        normalized, root,
+                    )
+                    self.cwd = prev_cwd
+                    result.pop("cwd_observed", None)
+                    result.pop("cwd", None)
+                    return
             if normalized and os.path.isdir(normalized):
                 self.cwd = normalized
                 result["cwd"] = normalized

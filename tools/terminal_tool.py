@@ -338,6 +338,35 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
     Keyed like ``_session_cwd`` — routed-profile qualified (:func:`_qualify_task_key`) — so two
     profiles registering the same task id never read each other's image/cwd (#123989).
     """
+    # Managed local sessions must validate a CWD override BEFORE recording
+    # it or updating a cached terminal environment. Otherwise a stale
+    # task/route override can corrupt the current conversation's terminal.
+    requested_cwd = overrides.get("cwd")
+    if (os.environ.get("HERMES_WORKSPACE_ROOT")
+            and _session_scope().env_type == "local"
+            and isinstance(requested_cwd, str)
+            and requested_cwd.strip()):
+        from tools.hermes_landlock_guard import current_bound_workspace
+
+        workspace = current_bound_workspace()
+        if workspace is None:
+            raise PermissionError(
+                "Managed terminal CWD registration requires a bound workspace"
+            )
+
+        root = os.path.realpath(str(workspace))
+        expanded = os.path.expanduser(requested_cwd)
+        candidate = os.path.realpath(expanded)
+
+        if (not os.path.isabs(expanded)
+                or (candidate != root
+                    and not candidate.startswith(root + os.sep))):
+            logger.warning(
+                "Replacing stale managed terminal CWD override "
+                "with the bound conversation workspace"
+            )
+            overrides = {**overrides, "cwd": root}
+
     _task_env_overrides[_qualify_task_key(task_id)] = overrides
 
     new_cwd = overrides.get("cwd")
@@ -348,7 +377,11 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
         # a CWD-only override (which collapses to "default") still finds it.
         container_id = _resolve_container_task_id(task_id)
         with _env_lock:
-            env = _active_environments.get(task_id) or _active_environments.get(container_id)
+            if (os.environ.get("HERMES_WORKSPACE_ROOT")
+                    and _session_scope().env_type == "local"):
+                env = _active_environments.get(container_id)
+            else:
+                env = _active_environments.get(task_id) or _active_environments.get(container_id)
         if env is not None and getattr(env, "cwd", None) is not None:
             sanitized = _sanitize_cwd_for_live_env(env, new_cwd)
             if sanitized is not None:
@@ -511,9 +544,17 @@ def _resolve_container_task_id(task_id: Optional[str]) -> str:
        keys its own home (``profile:<name>`` under persistent Docker, matching branch 3);
        else ``"default"``, which subagent ids collapse onto to share the parent's container.
     """
+    scope = _session_scope()
+    if os.environ.get("HERMES_WORKSPACE_ROOT") and scope.env_type == "local":
+        from tools.hermes_landlock_guard import current_bound_workspace
+        workspace = current_bound_workspace()
+        if workspace is None:
+            raise PermissionError(
+                "Managed terminal requires an active conversation workspace"
+            )
+        return _qualify_task_key(f"managed-local:{workspace}")
     if task_id and _has_isolation_overrides(task_id):
         return _qualify_task_key(task_id)
-    scope = _session_scope()
     if task_id and scope.session_isolated:
         return _qualify_task_key(_resolve_container_alias(task_id))
     # Per-session isolation: when a session key is present (the WebUI streaming layer sets it per-session,
@@ -625,10 +666,41 @@ def _lookup_active_env(effective_task_id: str, task_id: Optional[str]):
     yet an env may already be cached under the originating task_id; honor it
     instead of spawning a duplicate. Refreshes ``_last_activity`` on a hit.
     """
-    for key in (effective_task_id, task_id):
+    managed = (
+        bool(os.environ.get("HERMES_WORKSPACE_ROOT"))
+        and _session_scope().env_type == "local"
+    )
+    keys = (effective_task_id,) if managed else (effective_task_id, task_id)
+
+    for key in keys:
         if key and key in _active_environments:
+            env = _active_environments[key]
+
+            if managed:
+                from tools.hermes_landlock_guard import current_bound_workspace
+                workspace = current_bound_workspace()
+                if workspace is None:
+                    raise PermissionError("Missing managed terminal workspace")
+
+                root = os.path.realpath(str(workspace))
+                snapshot = getattr(env, "_snapshot_path", "")
+                snapshot_dir = (
+                    os.path.realpath(os.path.dirname(snapshot))
+                    if isinstance(snapshot, str) and snapshot else ""
+                )
+                env_cwd = os.path.realpath(getattr(env, "cwd", "") or "")
+
+                if snapshot_dir != os.path.join(root, "tmp"):
+                    raise PermissionError(
+                        "Cached terminal snapshot crosses session boundary"
+                    )
+                if env_cwd != root and not env_cwd.startswith(root + os.sep):
+                    raise PermissionError(
+                        "Cached terminal directory crosses session boundary"
+                    )
+
             _last_activity[key] = time.time()
-            return _active_environments[key]
+            return env
     return None
 
 
@@ -1005,6 +1077,43 @@ def _resolve_command_cwd(
 
     Same guard class as the env-creation sanitizers (#50636, #54447); this is the per-command sibling site.
     """
+    # Managed local commands must use the currently bound conversation,
+    # not a route-level CWD left behind by an earlier /new.
+    if env_type == "local" and os.environ.get("HERMES_WORKSPACE_ROOT"):
+        from tools.hermes_landlock_guard import (
+            current_bound_workspace,
+            managed_workspace_for_cwd,
+        )
+
+        workspace = current_bound_workspace()
+        if workspace is None:
+            raise PermissionError("No conversation workspace bound")
+
+        if workdir:
+            managed_workspace_for_cwd(workdir)
+            return workdir
+
+        recorded = get_session_cwd(session_key)
+        if recorded:
+            try:
+                managed_workspace_for_cwd(recorded)
+            except (OSError, PermissionError, ValueError):
+                logger.warning(
+                    "Discarding stale managed terminal route CWD"
+                )
+            else:
+                return recorded
+
+        try:
+            managed_workspace_for_cwd(default_cwd)
+        except (OSError, PermissionError, ValueError):
+            logger.warning(
+                "Replacing invalid managed terminal default CWD"
+            )
+            return str(workspace)
+
+        return default_cwd
+
     if workdir:
         return coerce_ssh_remote_cwd(_container_visible_cwd(workdir, env_type, env), env_type)
     recorded = get_session_cwd(session_key)
@@ -1184,6 +1293,27 @@ def _plan_execution(
 
     cwd = coerce_ssh_remote_cwd(
         overrides.get("cwd") or get_session_cwd(task_id) or config["cwd"], env_type)
+
+    if (os.environ.get("HERMES_WORKSPACE_ROOT")
+            and env_type == "local" and not _host_local):
+        from tools.hermes_landlock_guard import current_bound_workspace
+        workspace = current_bound_workspace()
+        if workspace is None:
+            raise PermissionError(
+                "Managed terminal execution requires a bound workspace"
+            )
+
+        root = os.path.realpath(str(workspace))
+        candidate = (
+            os.path.realpath(os.path.expanduser(cwd))
+            if isinstance(cwd, str) and cwd else ""
+        )
+
+        if candidate != root and not candidate.startswith(root + os.sep):
+            logger.warning(
+                "Discarding stale terminal CWD outside current workspace"
+            )
+            cwd = root
     host_cwd = _resolve_task_host_cwd(config, task_id)
     # config["cwd"] was sanitized for container backends in _get_env_config
     # but an override / session record is raw: a host path would reach
@@ -1341,6 +1471,11 @@ def _run_foreground(
                 **_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
                                 task_id=task_id, session_key=session_key),
             )
+            if (result or {}).get("managed_cwd_violation"):
+                return _error_json(
+                    "Terminal blocked: shell working directory crossed the conversation boundary",
+                    status="blocked",
+                )
             break
         except Exception as e:
             # A backend exception (e.g. an SSH connect timeout) never reached an exit status, so it

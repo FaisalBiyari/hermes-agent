@@ -607,6 +607,21 @@ class BaseEnvironment(ABC):
     # --- CWD extraction ---
     def _update_cwd(self, result: dict):
         """Extract CWD from command output. Override for local file-based read."""
+        if getattr(self, "is_local", False) and os.environ.get("HERMES_WORKSPACE_ROOT"):
+            from tools.hermes_landlock_guard import managed_workspace_for_cwd
+            marker = _split_cwd_marker(result.get("output", ""), self._cwd_marker)
+            if marker is not None:
+                observed, _ = marker
+                try:
+                    if not observed:
+                        raise PermissionError("Missing shell working directory")
+                    managed_workspace_for_cwd(observed)
+                except (OSError, ValueError):
+                    logger.error("Blocked terminal result outside bound conversation workspace")
+                    result["output"] = ""
+                    result["returncode"] = -1
+                    result["managed_cwd_violation"] = True
+                    return
         self._extract_cwd_from_output(result)
 
     def _extract_cwd_from_output(self, result: dict):

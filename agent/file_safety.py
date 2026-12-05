@@ -220,7 +220,10 @@ def build_write_denied_prefixes(home: str) -> list[str]:
 
 
 def get_safe_write_roots() -> set[str]:
-    """Resolved HERMES_WRITE_SAFE_ROOT paths (``os.pathsep``-separated list)."""
+    """Session-local safe roots in managed gateways; static roots elsewhere."""
+    if os.environ.get("HERMES_WORKSPACE_ROOT"):
+        from tools.hermes_landlock_guard import authorized_safe_write_roots
+        return authorized_safe_write_roots()
     roots: set[str] = set()
     for path in filter(None, os.getenv("HERMES_WRITE_SAFE_ROOT", "").split(os.pathsep)):
         with suppress(OSError, ValueError):
@@ -260,6 +263,16 @@ def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
     # prefixes defeat string-prefix denylist comparison after normalization.
     if is_nt_namespace_path(path):
         return "nt_namespace"
+    if os.environ.get("HERMES_WORKSPACE_ROOT"):
+        expanded = os.path.expanduser(str(path))
+        if not os.path.isabs(expanded):
+            from tools.hermes_landlock_guard import authorized_safe_write_roots
+            roots = authorized_safe_write_roots()
+            root = os.path.realpath(os.environ["HERMES_WORKSPACE_ROOT"])
+            session = next((r for r in roots if r.startswith(root + os.sep)), None)
+            if not session:
+                raise PermissionError("Missing bound session write root")
+            path = os.path.join(session, expanded)
     homes, resolved = _homes_and_resolved(path)
 
     # The runtime's own interpreter/venv is never agent-writable (an overwrite
@@ -279,6 +292,10 @@ def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
 
 def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[str]:
     """Credential / protected-subpath / safe-root verdict for an already-resolved path."""
+    if os.environ.get("HERMES_WORKSPACE_ROOT"):
+        roots = get_safe_write_roots()
+        if not any(_is_under(resolved, root) for root in roots):
+            return "safe_root"
     # Approval-gated paths are allowed at this layer so interactive tools can
     # prompt; checked first so the ``.ssh/`` prefix deny doesn't swallow them.
     if any(resolved in build_write_approval_paths(home) for home in homes):

@@ -3285,6 +3285,8 @@ def _publish_rotated_compaction(
     _profile_for_child = None if _profile_for_child == "default" else _profile_for_child
     old_title = agent._session_db.get_session_title(agent.session_id)
     new_session_id = mint_session_id()
+    from agent.hermes_workspace_bridge import link_compression_workspace
+    link_compression_workspace(old_session_id, new_session_id)
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from tools.approval_yolo import with_session_yolo
     agent._session_db.publish_compression_child(
@@ -3316,6 +3318,8 @@ def _publish_rotated_compaction(
         if isinstance(_handoff_message, dict):
             _handoff_message[_DB_PERSISTED_MARKER] = True
     agent.session_id = new_session_id
+    from agent.hermes_workspace_bridge import bind_agent_workspace
+    bind_agent_workspace(agent)
     agent._db_flush_scan_prefix = None
     _rebind_session_context(agent.session_id)
     agent._session_db_created = True

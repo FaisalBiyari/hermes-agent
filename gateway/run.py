@@ -4473,6 +4473,9 @@ def _housekeeping_checkpoint_prune() -> None:
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
     """Drain each profile's worker queue through its matching live adapters. A credential-less satellite
     profile (empty adapter map) drains through the primary's adapters routed by its own profile routes."""
+    from os import environ as _adam_smoke_environ
+    if _adam_smoke_environ.get("HERMES_ADAM_SMOKE_NO_AUTOWORK") == "1":
+        return
     from cron import scheduler as cron_scheduler
     from cron import scheduler_preflight as sched_preflight
 

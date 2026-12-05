@@ -612,7 +612,18 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
            sandbox_tools: frozenset, max_tool_calls: int, task_id: str = "") -> None:
     from tools.code_execution_env import _build_child_env
     from tools.code_execution_tool import generate_hermes_tools_module
-    kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_")
+    _hermes_kernel_cwd = child_cwd
+    _hermes_workspace = None
+    if os.environ.get("HERMES_WORKSPACE_ROOT"):
+        if not _hermes_kernel_cwd:
+            from tools.terminal_tool import get_session_cwd
+            _hermes_kernel_cwd = get_session_cwd(task_id)
+        from tools.hermes_landlock_guard import managed_workspace_for_cwd
+        _hermes_workspace = managed_workspace_for_cwd(_hermes_kernel_cwd)
+        kernel.tmpdir = tempfile.mkdtemp(
+            prefix="hermes_kernel_", dir=str(_hermes_workspace / "tmp"))
+    else:
+        kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_")
     kernel.rpc_token = secrets.token_urlsafe(32)
     kernel.sentinel = "@@HERMES-KERNEL-" + secrets.token_urlsafe(16) + "@@"
     rpc_endpoint = _bind_rpc_socket(kernel)
@@ -636,8 +647,12 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
         child_env["HERMES_KERNEL_PARENT_DEATH_FD"] = str(death_r)
         pass_fds = (death_r,)
     try:
+        command = [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")]
+        if _hermes_workspace is not None:
+            from tools.hermes_landlock_guard import guarded_argv
+            command = guarded_argv(child_cwd or kernel.tmpdir, command)
         kernel.proc = subprocess.Popen(
-            [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")],
+            command,
             # Strict mode passes an empty cwd: the kernel's staging dir plays the per-call tmpdir's role.
             cwd=child_cwd or kernel.tmpdir, env=child_env, start_new_session=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE,

@@ -1089,6 +1089,8 @@ def build_turn_context(
         agent, task_id, stream_callback, persist_user_message,
         persist_user_timestamp, persist_user_platform_id,
     )
+    from agent.hermes_workspace_bridge import bind_agent_workspace
+    bind_agent_workspace(agent, task_id=effective_task_id)
     _reset_per_turn_agent_state(agent)
 
     _preview_text = summarize_user_message_for_log(user_message)
@@ -1153,6 +1155,8 @@ def build_turn_context(
         logger.debug("message_agent injection skipped", exc_info=True)
 
     _ensure_session_row(agent, pending_cli_message)
+    from agent.hermes_workspace_bridge import timestamp_session_title
+    timestamp_session_title(agent)
 
     # A turn interrupted before admission could not write its accepted input because
     # it did not own the session lease. Persist that carried-forward row now, before

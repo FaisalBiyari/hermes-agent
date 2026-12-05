@@ -94,6 +94,8 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
            session_key, effective_pty, persist_on_release: bool = False):
+    if __import__("os").environ.get("HERMES_WORKSPACE_ROOT"):
+        raise RuntimeError("Managed background spawns are disabled until sandbox integration")
     common = dict(command=command, cwd=cwd, task_id=effective_task_id,
                   owner_task_id=task_id or effective_task_id, session_key=session_key,
                   persist_on_release=persist_on_release)
